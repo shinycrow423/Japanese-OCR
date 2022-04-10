@@ -8,39 +8,23 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import os
 import io
+import time
+import glob
 
 import net
 
-def convert1():
-    detector = net.CenterNetDetectionBlock()
-    decoder = net.SimpleDecoderBlock()
-    detector.summary()
+class TextDetectorModel(tf.keras.models.Model):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
 
-    for i in reversed(range(1,20)):
-        save_dir = 'result/step%d'%i
-        if os.path.exists(os.path.join(save_dir,'checkpoint')):
-            checkpoint_dir = save_dir
-            checkpoint = tf.train.Checkpoint(decoder=decoder, detector=detector)
-            last = tf.train.latest_checkpoint(checkpoint_dir)
-            checkpoint.restore(last).expect_partial()
-            if not last is None:
-                print(last)
-                init_epoch = int(os.path.basename(last).split('-')[1])
-                print('loaded %d epoch'%init_epoch)
-                break
-    else:
-        save_dir = 'pretrain'
-        if os.path.exists(os.path.join(save_dir,'checkpoint')):
-            checkpoint_dir = save_dir
-            checkpoint = tf.train.Checkpoint(decoder=decoder, detector=detector)
-            last = tf.train.latest_checkpoint(checkpoint_dir)
-            checkpoint.restore(last).expect_partial()
-            if last is None:
-                print("no weight found")
-            else:
-                print(last)
-        else:
-            print("no weight found")
+        self.detector = net.CenterNetDetectionBlock(pre_weight=False)
+        self.decoder = net.SimpleDecoderBlock()
+
+def convert1():
+    model = TextDetectorModel()
+    last = tf.train.latest_checkpoint('ckpt')
+    print(last)
+    model.load_weights(last).expect_partial()
 
     # import logging
     # logging.basicConfig(filename='debug.log', level=logging.DEBUG)
@@ -48,11 +32,11 @@ def convert1():
     #########################################################################
 
     inputs = tf.keras.Input(shape=(net.height,net.width,3))
-    heatmap, feature = detector(inputs)
+    heatmap, feature = model.detector(inputs)
 
     keymap = tf.math.sigmoid(heatmap[...,0])
-    local_peak = tf.nn.max_pool2d(keymap[...,tf.newaxis],3,1,'SAME')
-    keep = local_peak[...,0] == keymap
+    local_peak = tf.nn.max_pool2d(keymap[...,tf.newaxis],5,1,'SAME')
+    keep = local_peak[...,0] - keymap < 1e-6
     detectedkey = keymap * tf.cast(keep, tf.float32)
 
     textlines = tf.math.sigmoid(heatmap[...,5])
@@ -89,20 +73,23 @@ def convert1():
     ct.utils.rename_feature(spec, inputname, 'Image')
     ct.utils.rename_feature(spec, output_map[8], 'Output_heatmap')
     ct.utils.rename_feature(spec, output_map[net.feature_dim], 'Output_feature')
-    mlmodel_detector_fix = ct.models.MLModel(spec, skip_model_load=True)
+    mlmodel_detector_fix = ct.models.MLModel(spec, skip_model_load=True, weights_dir=mlmodel_detector.weights_dir)
     mlmodel_detector_fix.save("TextDetector.mlpackage")
 
     ############################################################################
 
     embedded = tf.keras.Input(shape=(net.feature_dim,))
-    decoder_outputs = decoder(embedded)
+    decoder_outputs = model.decoder(embedded)
     ids = []
-    p_id = 0.
+    p_id = None
     for decoder_id1 in decoder_outputs:
         prob_id1 = tf.nn.softmax(decoder_id1, -1)
         pred_id1 = tf.math.argmax(prob_id1, axis=-1)
-        index1 = tf.stack([tf.range(tf.shape(prob_id1)[0], dtype=tf.int64), pred_id1], axis=-1)
-        p_id += tf.math.log(tf.math.maximum(tf.gather_nd(prob_id1, index1),1e-7))
+        prob_id1 = tf.math.reduce_sum(tf.one_hot(pred_id1, tf.shape(prob_id1)[-1]) * prob_id1, -1)
+        if p_id is None:
+            p_id = tf.math.log(tf.math.maximum(prob_id1,1e-7))
+        else:
+            p_id += tf.math.log(tf.math.maximum(prob_id1,1e-7))
         ids.append(pred_id1)
     ids = tf.stack(ids, axis=-1)
     p_id = tf.exp(p_id / len(decoder_outputs))
@@ -126,8 +113,17 @@ def convert1():
     ct.utils.rename_feature(spec, inputname, 'Input')
     ct.utils.rename_feature(spec, output_map[len(decoder_outputs)], 'Output_id')
     ct.utils.rename_feature(spec, output_map[1], 'Output_p')
-    mlmodel_decoder_fix = ct.models.MLModel(spec, skip_model_load=True)
+    mlmodel_decoder_fix = ct.models.MLModel(spec, skip_model_load=True, weights_dir=mlmodel_decoder.weights_dir)
     mlmodel_decoder_fix.save("CodeDecoder.mlpackage")
+
+    with open('contents', 'w') as f:
+        print(int(time.time()), file=f)
+        for d in glob.glob('*.mlpackage'):
+            for n in glob.glob(os.path.join(d,'**'), recursive=True):
+                if os.path.isfile(n):
+                    print(n, file=f)
+    
+    return last
 
 def calc_predid(*args):
     m = net.modulo_list
@@ -163,9 +159,6 @@ def cos_sim(v1, v2):
     return np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2))
 
 def test_model():
-    import dataset
-
-    data = dataset.BaseData()
 
     plt.figure()
     plt.text(0.1,0.9,'test', fontsize=32)
@@ -200,15 +193,23 @@ def test_model():
         p = decode_output['Output_p'][0]
         ids = list(decode_output['Output_id'][0].astype(int))
         i = calc_predid(*ids)
-        print(p, i, data.glyphs.get(i, None))
-        results_dict.append((output['Output_feature'][0,y,x,:], i, data.glyphs.get(i, None)))
+        if i < 0x10FFFF:
+            c = chr(i)
+        else:
+            c = None
+        print(p, i, c)
+        feature = output['Output_feature'][0,y,x,:]
+        print(feature.max(), feature.min())
+        results_dict.append((feature, i, c))
+        print()
 
-    print(results_dict)
     for i in range(len(results_dict)):
         for j in range(i+1, len(results_dict)):
             s = cos_sim(results_dict[i][0], results_dict[j][0])
-            print(s, i,j,results_dict[i][1:],results_dict[j][1:])
+            d = np.linalg.norm(results_dict[i][0] - results_dict[j][0])
+            print(s,d, i,j,results_dict[i][1:],results_dict[j][1:])
 
 if __name__ == '__main__':
-    convert1()
+    last = convert1()
     test_model()
+    print(last)

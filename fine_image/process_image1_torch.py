@@ -8,6 +8,12 @@ from PIL import Image
 import itertools
 import json
 
+try:
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+except ImportError:
+    pass
+
 from util_func import calc_predid, width, height, scale, feature_dim, sigmoid
 from models.detector import TextDetectorModel, CenterNetDetector, CodeDecoder
 
@@ -84,12 +90,12 @@ def eval(ds, org_img, cut_off = 0.5):
             heatmap = heatmap.cpu().numpy()
             features = features.cpu().numpy()
 
-        mask = np.zeros([y_s, x_s], dtype=np.float32)
-        x_min = int(x_s * 1 / 16) if x_i > 0 else 0
-        x_max = int(x_s * 15 / 16) if x_i + width < org_img.shape[1] else x_s
-        y_min = int(y_s * 1 / 16) if y_i > 0 else 0
-        y_max = int(y_s * 15 / 16) if y_i + height < org_img.shape[0] else y_s
-        mask[y_min:y_max, x_min:x_max] = 1
+        mask = np.zeros([y_s, x_s], dtype=bool)
+        x_min = int(x_s * 1 / 8) if x_i > 0 else 0
+        x_max = int(x_s * 7 / 8) + 1 if x_i + width < org_img.shape[1] else x_s
+        y_min = int(y_s * 1 / 8) if y_i > 0 else 0
+        y_max = int(y_s * 7 / 8) + 1 if y_i + height < org_img.shape[0] else y_s
+        mask[y_min:y_max, x_min:x_max] = True
 
         line_p = sigmoid(heatmap[0,4,:,:])
         seps_p = sigmoid(heatmap[0,5,:,:])
@@ -155,11 +161,11 @@ def eval(ds, org_img, cut_off = 0.5):
                 continue
             if inter_vol.max() > area0_vol * 0.75:
                 continue
-            dx = done_area[:,0] - cx
-            dy = done_area[:,1] - cy
-            d = np.sqrt(dx * dx + dy * dy)
-            if d.min() < max(8, min(w,h)/2):
-                continue
+            # dx = done_area[:,0] - cx
+            # dy = done_area[:,1] - cy
+            # d = np.sqrt(dx * dx + dy * dy)
+            # if d.min() < max(8, min(w,h)/2):
+            #     continue
             idx_overlap = np.where(iou > 0)[0]
             for j in idx_overlap:
                 cx1 = done_area[j,0]

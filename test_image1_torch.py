@@ -57,6 +57,7 @@ if len(sys.argv) > 2:
 model = TextDetectorModel(model_size=model_size)
 data = torch.load('model.pt', map_location="cpu", weights_only=True)
 model.load_state_dict(data['model_state_dict'])
+
 detector = CenterNetDetector(model.detector)
 decoder = CodeDecoder(model.decoder)
 if torch.cuda.is_available():
@@ -70,10 +71,6 @@ detector.to(device=device)
 decoder.to(device=device)
 detector.eval()
 decoder.eval()
-
-# with torch.no_grad():
-#     print(detector.detector.keyheatmap.top_conv[-1].bias)
-#     detector.detector.keyheatmap.top_conv[-1].bias.copy_(detector.detector.keyheatmap.top_conv[-1].bias - 1.0)
 
 def eval(ds, org_img, cut_off = 0.5, locations0 = None, glyphfeatures0 = None):
     print(org_img.shape)
@@ -300,8 +297,8 @@ def decode(glyphfeatures):
     
     return  glyphids, glyphprobs
 
-stepx = width * 1 // 2
-stepy = height * 1 // 2
+stepx = width * 3 // 4
+stepy = height * 3 // 4
 
 im0 = Image.open(target_file).convert('RGB')
 if resize != 1.0:
